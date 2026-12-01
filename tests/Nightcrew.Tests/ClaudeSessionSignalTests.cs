@@ -45,6 +45,37 @@ public sealed class ClaudeSessionSignalTests
         Assert.False(NewSignal().Sample(TimeSpan.Zero));
     }
 
+    [Fact]
+    public void Idle_session_running_a_background_command_counts()
+    {
+        Session(100, "idle");
+        _table.Start(101, T0.AddMinutes(5), parentPid: 100, name: "bash");
+        var signal = NewSignal();
+
+        Assert.True(signal.Sample(TimeSpan.Zero));
+
+        Assert.Equal([new Holder("Claude Code", "1 session")], signal.Holders);
+    }
+
+    [Fact]
+    public void Idle_session_with_only_an_mcp_server_does_not_count()
+    {
+        Session(100, "idle");
+        _table.Start(101, T0.AddSeconds(1), parentPid: 100, name: "node");
+
+        Assert.False(NewSignal().Sample(TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void Shell_older_than_the_session_does_not_count()
+    {
+        // Its parent exited and the session reused the pid.
+        Session(100, "idle");
+        _table.Start(101, T0.AddSeconds(-1), parentPid: 100, name: "bash");
+
+        Assert.False(NewSignal().Sample(TimeSpan.Zero));
+    }
+
     [Theory]
     [InlineData(true, LidState.Closed, true)]
     [InlineData(true, LidState.Open, false)]
@@ -132,16 +163,20 @@ public sealed class ClaudeSessionSignalTests
 
     private sealed class Table : IProcessTable
     {
-        private readonly Dictionary<int, DateTime> _starts = [];
+        private readonly Dictionary<int, (ProcessEntry Entry, DateTime Start)> _rows = [];
 
-        public void Start(int pid, DateTime start) => _starts[pid] = start;
+        public void Start(int pid, DateTime start, int parentPid = 1, string name = "claude") =>
+            _rows[pid] = (new ProcessEntry(pid, parentPid, name), start);
 
-        public IReadOnlyList<ProcessEntry> List() => _starts.Keys.Select(pid => new ProcessEntry(pid, 1, "claude")).ToList();
+        public IReadOnlyList<ProcessEntry> List() => _rows.Values.Select(row => row.Entry).ToList();
 
         public bool TryGetTimes(int pid, out DateTime startUtc, out TimeSpan cpu)
         {
             cpu = TimeSpan.Zero;
-            return _starts.TryGetValue(pid, out startUtc);
+            startUtc = default;
+            if (!_rows.TryGetValue(pid, out var row)) return false;
+            startUtc = row.Start;
+            return true;
         }
     }
 

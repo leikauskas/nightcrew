@@ -42,8 +42,9 @@ gh attestation verify .\nightcrew.exe -R leikauskas/nightcrew
 1. **An agent starts.** Every 10 seconds, Nightcrew looks for a Claude Code or
    Codex session file that grows, a build or script that an agent started, or
    high GPU use by an agent or its tools. It also reads the Claude Code status
-   files in `~\.claude\sessions`, so a long, quiet command counts too. The
-   lantern lights up.
+   files in `~\.claude\sessions`, so a long, quiet command counts too, also
+   one that runs in the background while the agent waits. The lantern lights
+   up.
 2. **Nightcrew saves your power settings,** then sets the lid action to Do
    nothing and the sleep timer to Never. On battery, the timer is your
    lid-closed limit plus one hour.

@@ -13,13 +13,17 @@ public interface ISessionFiles
 
 /// <summary>
 /// Busy while a running Claude Code session says it's working, from the small status file Claude Code keeps per
-/// session: "busy" counts, and "waiting" (for an approval or an answer) counts with Stay awake for approvals on and the
-/// lid closed. The format is undocumented, so anything unexpected counts as nothing and the other signals carry on.
+/// session: "busy" counts, "waiting" (for an approval or an answer) counts with Stay awake for approvals on and the
+/// lid closed, and "idle" counts while the session still has a shell running a command it started in the background.
+/// The format is undocumented, so anything unexpected counts as nothing and the other signals carry on.
 /// Only the pid, its start time, the status and the folder are read, and none of them is logged or shown.
 /// </summary>
 public sealed class ClaudeSessionSignal(ISessionFiles files, IProcessTable processes, Settings settings, Func<LidState> lid, ILog log)
     : IBusySignal, IHolderSource
 {
+    /// <summary>The shells Claude Code runs commands in. An idle session has no child processes besides its MCP servers.</summary>
+    private static readonly HashSet<string> Shells = new(["bash", "sh", "zsh", "pwsh", "powershell"], StringComparer.OrdinalIgnoreCase);
+
     private bool _warned;
 
     public string Name => "claude-status";
@@ -32,6 +36,7 @@ public sealed class ClaudeSessionSignal(ISessionFiles files, IProcessTable proce
         var waitingCounts = settings.StayAwakeForApprovals && lid() == LidState.Closed;
         var working = 0;
         var unreadable = false;
+        IReadOnlyList<ProcessEntry>? all = null;
         foreach (var text in files.Read(settings.ClaudeSessionsDir))
         {
             var session = Parse(text);
@@ -40,7 +45,9 @@ public sealed class ClaudeSessionSignal(ISessionFiles files, IProcessTable proce
                 unreadable = true;
                 continue;
             }
-            var counts = session.Status == "busy" || (session.Status == "waiting" && waitingCounts);
+            var counts = session.Status == "busy"
+                || (session.Status == "waiting" && waitingCounts)
+                || (session.Status == "idle" && HasShell(session.Pid, all ??= processes.List()));
             if (counts && IsRunning(session) && !IsIgnored(session.Cwd)) working++;
         }
         if (unreadable && !_warned)
@@ -80,6 +87,16 @@ public sealed class ClaudeSessionSignal(ISessionFiles files, IProcessTable proce
         }
         return processes.TryGetTimes(session.Pid, out var start, out _) && start == started;
     }
+
+    /// <summary>
+    /// A shell started by the session: the turn has ended, but the agent waits for a command it runs in the background,
+    /// such as a build whose work happens in a daemon outside the agent's process tree.
+    /// </summary>
+    private bool HasShell(int pid, IReadOnlyList<ProcessEntry> all) =>
+        processes.TryGetTimes(pid, out var sessionStart, out _)
+        && all.Any(process => process.ParentPid == pid && Shells.Contains(process.Name)
+            // A child that started before the session belongs to an earlier process with the same pid.
+            && processes.TryGetTimes(process.Pid, out var start, out _) && start >= sessionStart);
 
     /// <summary>
     /// The transcript signal's filter. Claude Code names a session's transcript folder after its working folder with every
